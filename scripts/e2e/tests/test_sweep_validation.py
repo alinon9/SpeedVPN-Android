@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +12,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify_metrics import CSV_FIELDS, EXPECTED_PRESETS, STATUS_MISMATCH, STATUS_PASS, STATUS_UNLIMITED, validate_sweep  # noqa: E402
+
+
+FIXTURE_SHA = "1234567890abcdef1234567890abcdef12345678"
 
 
 def rate_label(bps: float) -> str:
@@ -40,9 +42,6 @@ def valid_rows() -> list[dict[str, str]]:
                 )
                 accuracy = "100.0%"
             now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            commit_sha = subprocess.run(
-                ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True, timeout=5,
-            ).stdout.strip()
             unit = {"bps": 1e-6, "Kbps": 1e-3, "Mbps": 1.0, "Gbps": 1000.0}
             original_mbps = float(baseline.split()[0]) * unit[baseline.split()[1]]
             vpn_mbps = float(vpn.split()[0]) * unit[vpn.split()[1]]
@@ -51,7 +50,7 @@ def valid_rows() -> list[dict[str, str]]:
                 "direction": direction, "baseline_raw": baseline, "plan_raw": plan,
                 "vpn_raw": vpn, "accuracy_raw": accuracy, "verdict": verdict, "reason": "",
                 "classification": classification, "run_id": "test-run-123", "recorded_at_utc": now,
-                "commit_sha": commit_sha, "scenario_id": "speed-limit-sweep-v1",
+                "commit_sha": FIXTURE_SHA, "scenario_id": "speed-limit-sweep-v1",
                 "preset_id": f"speed-preset-{index:02d}", "preset_name": preset,
                 "measurement_id": f"test-run-123-{index:02d}-{direction.lower()}",
                 "original_speed_mbps": f"{original_mbps:.6f}", "vpn_speed_mbps": f"{vpn_mbps:.6f}",
@@ -62,6 +61,9 @@ def valid_rows() -> list[dict[str, str]]:
 
 class SweepValidationTests(unittest.TestCase):
     def setUp(self) -> None:
+        fixture_revision = patch("verify_metrics.current_commit_sha", return_value=FIXTURE_SHA)
+        fixture_revision.start()
+        self.addCleanup(fixture_revision.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.csv_path = Path(self.temp_dir.name) / "sweep.csv"
 
