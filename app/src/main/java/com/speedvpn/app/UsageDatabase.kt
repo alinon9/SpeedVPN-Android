@@ -130,29 +130,26 @@ internal object UsageRepository {
     ) {
         helper(context).use { h ->
             val db = h.writableDatabase
-            val existing = db.query(
-                "app_policy",
-                arrayOf("label", "uid", "blocked", "daily_limit_bytes"),
-                "package_name = ?",
-                arrayOf(packageName),
-                null,
-                null,
-                null,
-            ).use { c ->
-                if (!c.moveToFirst()) null else arrayOf(
-                    c.getString(0), c.getInt(1), c.getInt(2) != 0,
-                    if (c.isNull(3)) null else c.getLong(3),
-                )
-            }
             val values = ContentValues().apply {
-                put("package_name", packageName)
                 put("label", label)
                 put("uid", uid)
-                put("blocked", if (blocked ?: (existing?.get(2) as? Boolean ?: false)) 1 else 0)
-                val limit = dailyLimitBytes ?: (existing?.get(3) as? Long)
-                if (limit == null || limit <= 0L) putNull("daily_limit_bytes") else put("daily_limit_bytes", limit)
+                if (blocked != null) put("blocked", if (blocked) 1 else 0)
+                if (dailyLimitBytes != null) {
+                    if (dailyLimitBytes > 0L) put("daily_limit_bytes", dailyLimitBytes)
+                    else putNull("daily_limit_bytes")
+                }
             }
-            db.insertWithOnConflict("app_policy", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            db.beginTransaction()
+            try {
+                // REPLACE deletes the parent row and cascades to its quotas.
+                if (db.update("app_policy", values, "package_name = ?", arrayOf(packageName)) == 0) {
+                    values.put("package_name", packageName)
+                    db.insertOrThrow("app_policy", null, values)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
         if (dailyLimitBytes != null) {
             setQuotaPolicy(context, packageName, label, uid, QuotaType.DAILY, dailyLimitBytes)

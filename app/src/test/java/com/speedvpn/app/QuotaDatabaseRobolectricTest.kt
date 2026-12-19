@@ -112,6 +112,25 @@ class QuotaDatabaseRobolectricTest {
     }
 
     @Test
+    fun appPolicyUpdatePreservesExistingQuotaRows() {
+        val packageName = "com.example.upsert"
+        UsageRepository.upsertAppPolicy(context, packageName, "Old name", 20003, blocked = true)
+        UsageRepository.setQuotaPolicy(context, packageName, "Old name", 20003, QuotaType.DAILY, 100L)
+        UsageRepository.setQuotaPolicy(context, packageName, "Old name", 20003, QuotaType.WEEKLY, 200L)
+        UsageRepository.setQuotaPolicy(context, packageName, "Old name", 20003, QuotaType.MONTHLY, 300L)
+        val originalQuotas = UsageRepository.readQuotaPolicies(context, packageName)
+
+        UsageRepository.upsertAppPolicy(context, packageName, "New name", 20004)
+
+        val app = UsageRepository.readPolicies(context).single { it.packageName == packageName }
+        assertEquals("New name", app.label)
+        assertEquals(20004, app.uid)
+        assertTrue(app.blocked)
+        assertEquals(100L, app.dailyLimitBytes)
+        assertEquals(originalQuotas, UsageRepository.readQuotaPolicies(context, packageName))
+    }
+
+    @Test
     fun cascadeDeleteRemovesQuotaPoliciesWhenAppPolicyIsDeleted() {
         UsageRepository.setQuotaPolicy(context, "com.example.cascade", "Cascade", 20002, QuotaType.DAILY, 100L)
         UsageRepository.setQuotaPolicy(context, "com.example.cascade", "Cascade", 20002, QuotaType.WEEKLY, 200L)
