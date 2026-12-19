@@ -89,8 +89,7 @@ class AgentService : Service() {
                 log("Device registration succeeded")
                 break
             } catch (e: Exception) {
-                if (e is ApiException && (e.code == 401 || e.code == 403)) {
-                    Auth.signOut(this)
+                if (e is ApiException && (e.code == 401 || e.code == 403) && Auth.signOutIfCurrent(this, e)) {
                     note(error = "Dashboard session expired")
                     stopSelf()
                     return
@@ -122,8 +121,7 @@ class AgentService : Service() {
                 block()
             } catch (e: Exception) {
                 logE("sync: ${e.message}")
-                if (e is ApiException && (e.code == 401 || e.code == 403)) {
-                    Auth.signOut(this)
+                if (e is ApiException && (e.code == 401 || e.code == 403) && Auth.signOutIfCurrent(this, e)) {
                     note(error = "Dashboard session expired")
                     stopSelf()
                     return
@@ -349,8 +347,7 @@ class AgentService : Service() {
                 val hadCommands = poll()
                 delayMs = if (hadCommands) 2500L else (delayMs * 2L).coerceAtMost(10_000L)
             } catch (e: ApiException) {
-                if (e.code == 401 || e.code == 403) {
-                    Auth.signOut(this)
+                if ((e.code == 401 || e.code == 403) && Auth.signOutIfCurrent(this, e)) {
                     note(error = "Dashboard session expired")
                     stopSelf()
                     return

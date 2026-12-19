@@ -46,9 +46,8 @@ internal object QuotaEnforcementEngine {
         UsageRepository.readQuotaPolicies(context).forEach { policy ->
             val bounds = QuotaPeriod.current(policy.quotaType, nowMillis)
             val startDate = formatDate(bounds.startMillis)
-            // periodEndMillis is exclusive; daily_usage stores whole calendar dates.
-            // Use the last instant of the period so the next period's date is not counted.
-            val endDate = formatDate(bounds.endMillis - 1L)
+            // QuotaPeriod ends at the last millisecond of the period (inclusive).
+            val endDate = formatDate(bounds.endMillis)
             val fallbackBytes = UsageRepository.sumUsageInPeriod(
                 context = context,
                 packageName = policy.packageName,

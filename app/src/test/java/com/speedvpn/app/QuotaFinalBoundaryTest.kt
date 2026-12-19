@@ -11,7 +11,7 @@ class QuotaFinalBoundaryTest {
     @Test
     fun dailyBoundaryIsMidnight() {
         val now = cal(2026, Calendar.OCTOBER, 3, 15, 42)
-        val b = QuotaPeriod.current(QuotaType.DAILY, now.timeInMillis)
+        val b = QuotaPeriod.current(QuotaType.DAILY, now.timeInMillis, utc)
         val start = cal(2026, Calendar.OCTOBER, 3, 0, 0).timeInMillis
         assertEquals(start, b.startMillis)
         assertEquals(start + 86_400_000L - 1L, b.endMillis)
@@ -20,7 +20,7 @@ class QuotaFinalBoundaryTest {
     @Test
     fun weeklyBoundaryStartsMonday() {
         val now = cal(2026, Calendar.OCTOBER, 7, 12, 0)
-        val b = QuotaPeriod.current(QuotaType.WEEKLY, now.timeInMillis)
+        val b = QuotaPeriod.current(QuotaType.WEEKLY, now.timeInMillis, utc)
         val monday = cal(2026, Calendar.OCTOBER, 5, 0, 0).timeInMillis
         assertEquals(monday, b.startMillis)
         assertEquals(monday + 7L * 86_400_000L - 1L, b.endMillis)
@@ -29,8 +29,19 @@ class QuotaFinalBoundaryTest {
     @Test
     fun monthlyBoundaryStartsFirstDay() {
         val now = cal(2026, Calendar.OCTOBER, 20, 12, 0)
-        val b = QuotaPeriod.current(QuotaType.MONTHLY, now.timeInMillis)
+        val b = QuotaPeriod.current(QuotaType.MONTHLY, now.timeInMillis, utc)
         assertEquals(cal(2026, Calendar.OCTOBER, 1, 0, 0).timeInMillis, b.startMillis)
+    }
+
+    @Test
+    fun daylightSavingStartStillEndsAtLocalMidnight() {
+        val zone = TimeZone.getTimeZone("America/New_York")
+        val start = Calendar.getInstance(zone).apply {
+            clear()
+            set(2026, Calendar.MARCH, 8, 0, 0, 0)
+        }
+        val bounds = QuotaPeriod.current(QuotaType.DAILY, start.timeInMillis, zone)
+        assertEquals(start.timeInMillis + 23L * 3_600_000L - 1, bounds.endMillis)
     }
 
     private fun cal(y: Int, m: Int, d: Int, h: Int, min: Int): Calendar =

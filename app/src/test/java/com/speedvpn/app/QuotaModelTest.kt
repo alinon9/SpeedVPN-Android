@@ -23,7 +23,7 @@ class QuotaModelTest {
     @Test
     fun dailyPeriodStartsAtLocalMidnight() {
         val now = millis(2026, 10, 3, 14)
-        val bounds = QuotaPeriod.current(QuotaType.DAILY, now)
+        val bounds = QuotaPeriod.current(QuotaType.DAILY, now, utc)
         val start = Calendar.getInstance(utc).apply { timeInMillis = bounds.startMillis }
         val end = Calendar.getInstance(utc).apply { timeInMillis = bounds.endMillis }
 
@@ -39,7 +39,7 @@ class QuotaModelTest {
     @Test
     fun weeklyPeriodAlwaysStartsOnMonday() {
         val now = millis(2026, 10, 3, 14) // Saturday
-        val bounds = QuotaPeriod.current(QuotaType.WEEKLY, now)
+        val bounds = QuotaPeriod.current(QuotaType.WEEKLY, now, utc)
         val start = Calendar.getInstance(utc).apply { timeInMillis = bounds.startMillis }
         val end = Calendar.getInstance(utc).apply { timeInMillis = bounds.endMillis }
 
@@ -50,7 +50,7 @@ class QuotaModelTest {
     @Test
     fun monthlyPeriodStartsOnFirstAndEndsBeforeNextMonth() {
         val now = millis(2026, 10, 3, 14)
-        val bounds = QuotaPeriod.current(QuotaType.MONTHLY, now)
+        val bounds = QuotaPeriod.current(QuotaType.MONTHLY, now, utc)
         val start = Calendar.getInstance(utc).apply { timeInMillis = bounds.startMillis }
         val end = Calendar.getInstance(utc).apply { timeInMillis = bounds.endMillis }
 

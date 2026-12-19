@@ -18,7 +18,7 @@ Current version: **v1.1.1** (versionCode 30)
 
 ## Overview
 
-SpeedVPN is a local Android `VpnService` that routes device traffic through a local TUN/tun2socks path for upload/download shaping and traffic accounting. Remote dashboard control is optional.
+SpeedVPN is a local Android `VpnService` that routes device traffic through a local TUN/tun2socks path for upload/download shaping and traffic accounting. Remote dashboard control is optional. This is a local traffic-control VPN, not a remote privacy VPN: it does not change your public IP or encrypt all device traffic. Encrypted DNS resolution and HTTPS for the dashboard do not change that.
 
 ## v1.0.26 highlights
 
@@ -52,8 +52,8 @@ SpeedVPN is a local Android `VpnService` that routes device traffic through a lo
 
 ## Build
 
-1. Install Android Studio, Git, and the required Android SDK/NDK versions declared by Gradle.
-2. Run `setup.bat` on Windows or `setup.sh` on macOS/Linux to fetch the pinned native tunnel source.
+1. Install Android Studio, Git, Python 3, JDK 17, Android SDK Platform 36, Build-Tools 36.0.0 and NDK 30.0.16248370.
+2. Run `setup.bat` on Windows or `bash ./setup.sh` on macOS/Linux. Both fetch and verify the pinned native source and apply the same native patches.
 3. Open the project in Android Studio or use the repository workflow.
 
 For a signed release build, provide `RELEASE_KEYSTORE_PATH`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` through CI/local environment variables. Never commit a keystore or passwords.

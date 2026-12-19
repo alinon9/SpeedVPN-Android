@@ -1,6 +1,7 @@
 package com.speedvpn.app
 
 import java.util.Calendar
+import java.util.TimeZone
 
 internal enum class QuotaType {
     DAILY,
@@ -9,10 +10,15 @@ internal enum class QuotaType {
 }
 
 internal object QuotaPeriod {
+    /** Start and end are inclusive, measured in the chosen local time zone. */
     data class Bounds(val startMillis: Long, val endMillis: Long)
 
-    fun current(type: QuotaType, nowMillis: Long = System.currentTimeMillis()): Bounds {
-        val start = Calendar.getInstance().apply {
+    fun current(
+        type: QuotaType,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): Bounds {
+        val start = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMillis
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)

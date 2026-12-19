@@ -249,18 +249,7 @@ class SpeedVpnService : VpnService() {
 
         val compatibility = VpnSettings.read(this)
         val relay = try {
-            Socks5Server(
-                generation = myServiceGeneration,
-                protectTcp = { protect(it) },
-                protectUdp = { protect(it) },
-                currentNetwork = { findUnderlyingNetwork() },
-                ipv6Enabled = true,
-            ).also {
-                it.updateBlockedUids(
-                    VpnApplicationPolicy.blockedUids(this@SpeedVpnService, currentBlockedPackages())
-                )
-                it.start()
-            }
+            createRelay(myServiceGeneration, compatibility)
         } catch (e: Exception) {
             failLocked("VPN relay failed to start", e)
             return@withLock
@@ -290,8 +279,7 @@ class SpeedVpnService : VpnService() {
                 .setUnderlyingNetworks(physicalNetwork?.let { arrayOf(it) } ?: emptyArray())
                 .addAddress(TUN_V4, 32)
                 .addRoute("0.0.0.0", 0)
-                // Feed Android the actual DNS servers from the current physical link.
-                // No public resolver is hard-coded.
+                // Android talks to the local MapDNS endpoint exposed through TUN.
                 .apply { dnsServers.forEach { addDnsServer(it) } }
                 .apply {
                     // Capture IPv6 in TUN as well; otherwise blocked apps can bypass via IPv6.
@@ -489,6 +477,24 @@ class SpeedVpnService : VpnService() {
             }
         }
     }
+
+    private fun createRelay(generation: Long, settings: VpnCompatibilitySettings): Socks5Server =
+        Socks5Server(
+            generation = generation,
+            protectTcp = { protect(it) },
+            protectUdp = { protect(it) },
+            currentNetwork = { findUnderlyingNetwork() },
+            ipv6Enabled = settings.ipv6Enabled,
+            dnsIpv4Only = settings.dnsIpv4Only,
+        ).also { relay ->
+            try {
+                relay.updateBlockedUids(VpnApplicationPolicy.blockedUids(this, currentBlockedPackages()))
+                relay.start()
+            } catch (e: Exception) {
+                runCatching { relay.stop() }
+                throw e
+            }
+        }
 
     private fun writeTunnelConfig(relay: Socks5Server, compatibility: VpnCompatibilitySettings): File {
         val conf = File(filesDir, "tunnel-${serviceGeneration}.yml")
@@ -817,18 +823,13 @@ class SpeedVpnService : VpnService() {
             return HealthResult.RETRY_LATER
         }
 
+        val compatibility = VpnSettings.read(this)
         val relay = if (oldRelay != null && relayHealthy) {
             oldRelay
         } else {
             runCatching { oldRelay?.stop() }
             val fresh = runCatching {
-                Socks5Server(
-                    generation = serviceGeneration,
-                    protectTcp = { protect(it) },
-                    protectUdp = { protect(it) },
-                    currentNetwork = { findUnderlyingNetwork() },
-                    ipv6Enabled = VpnSettings.read(this@SpeedVpnService).ipv6Enabled,
-                ).also { it.start() }
+                createRelay(serviceGeneration, compatibility)
             }.getOrNull() ?: run {
                 failLocked("SOCKS relay recovery failed")
                 return HealthResult.FAILED
@@ -849,7 +850,6 @@ class SpeedVpnService : VpnService() {
             fresh
         }
 
-        val compatibility = VpnSettings.read(this)
         val conf = try {
             writeTunnelConfig(relay, compatibility)
         } catch (e: Exception) {

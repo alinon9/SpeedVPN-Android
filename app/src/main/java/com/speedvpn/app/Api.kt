@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,9 +25,18 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 private val JSON = "application/json".toMediaType()
-val http: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+private val http = OkHttpClient.Builder()
+    .callTimeout(20, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .build()
 
-class ApiException(val code: Int, msg: String) : Exception(msg)
+class ApiException(val code: Int, msg: String, internal val sessionGeneration: Long? = null) : Exception(msg)
+
+private fun httpsUrl(value: String) = value.toHttpUrl().also {
+    require(it.isHttps && it.username.isEmpty() && it.password.isEmpty()) {
+        "Dashboard and sign-in endpoints must use HTTPS without URL credentials"
+    }
+}
 
 private object AuthStateLock {
     // Serializes generation check + token persistence with sign-out.
@@ -35,7 +45,6 @@ private object AuthStateLock {
 }
 
 private object SecureTokenStore {
-    private const val PREFS = "auth"
     private const val KEY_ALIAS = "SpeedVPN.AuthTokenKey.v1"
     private const val ENC_PREFIX = "v1:"
 
@@ -125,57 +134,85 @@ object Auth {
     fun isSignedIn(ctx: Context) = SecureTokenStore.read(prefs(ctx), "refresh_e", "refresh") != null
     fun email(ctx: Context) = prefs(ctx).getString("email", null)
 
-    fun deviceId(ctx: Context): String {
+    fun deviceId(ctx: Context): String = AuthStateLock.lock.withLock {
         val p = prefs(ctx)
-        return p.getString("device_id", null) ?: ("android-" + UUID.randomUUID()).also {
-            p.edit().putString("device_id", it).commit()
+        p.getString("device_id", null) ?: ("android-" + UUID.randomUUID()).also {
+            check(p.edit().putString("device_id", it).commit()) { "Failed to save device identifier" }
         }
     }
 
-    suspend fun signIn(ctx: Context, email: String, password: String) =
+    suspend fun signIn(ctx: Context, email: String, password: String) {
+        // A sign-out while this request is queued or in flight invalidates it.
+        val generation = authGeneration.get()
         tokenRefreshLock.withLock {
-            token(ctx, "password", JSONObject().put("email", email).put("password", password), email)
+            token(ctx, "password", JSONObject().put("email", email).put("password", password), email, generation)
         }
+    }
 
     suspend fun signOut(ctx: Context) = withContext(Dispatchers.IO) {
-        AuthStateLock.lock.lock()
-        try {
-            // Invalidate in-flight sign-in/refresh while holding the same lock used
-            // by the response commit, so generation check + persistence are atomic.
-            authGeneration.incrementAndGet()
-            val ok = prefs(ctx).edit()
-                .remove("access_e").remove("refresh_e")
-                .remove("access").remove("refresh")
-                .remove("exp").remove("email")
-                .commit()
-            if (!ok) throw IllegalStateException("Failed to persist sign-out")
-        } finally {
-            AuthStateLock.lock.unlock()
+        AuthStateLock.lock.withLock { clearSessionLocked(ctx) }
+    }
+
+    internal suspend fun signOutIfCurrent(ctx: Context, error: ApiException): Boolean = withContext(Dispatchers.IO) {
+        val generation = error.sessionGeneration ?: return@withContext false
+        AuthStateLock.lock.withLock {
+            if (!isCurrent(generation)) return@withLock false
+            clearSessionLocked(ctx)
+            true
         }
     }
 
-    suspend fun accessToken(ctx: Context): String = tokenRefreshLock.withLock {
-        val p = prefs(ctx)
-        val access = SecureTokenStore.read(p, "access_e", "access")
-        if (access != null && p.getLong("exp", 0) - System.currentTimeMillis() / 1000 > 60) return@withLock access
-        val refresh = SecureTokenStore.read(p, "refresh_e", "refresh") ?: throw ApiException(401, "Not signed in")
-        token(ctx, "refresh_token", JSONObject().put("refresh_token", refresh), null)
-        SecureTokenStore.read(p, "access_e", "access") ?: throw ApiException(401, "Token refresh returned no access token")
+    private fun clearSessionLocked(ctx: Context) {
+        authGeneration.incrementAndGet()
+        check(prefs(ctx).edit()
+            .remove("access_e").remove("refresh_e")
+            .remove("access").remove("refresh")
+            .remove("exp").remove("email")
+            .commit()) { "Failed to persist sign-out" }
     }
 
-    private suspend fun token(ctx: Context, grant: String, body: JSONObject, email: String?) = withContext(Dispatchers.IO) {
-        val requestGeneration = authGeneration.get()
+    internal data class SessionToken(val value: String, val generation: Long)
+    internal fun isCurrent(generation: Long): Boolean = authGeneration.get() == generation
+
+    internal suspend fun accessToken(ctx: Context): SessionToken = withContext(Dispatchers.IO) {
+        tokenRefreshLock.withLock {
+            val p = prefs(ctx)
+            val (generation, refresh) = AuthStateLock.lock.withLock {
+                val generation = authGeneration.get()
+                val access = SecureTokenStore.read(p, "access_e", "access")
+                if (access != null && p.getLong("exp", 0) - System.currentTimeMillis() / 1000 > 60) {
+                    return@withContext SessionToken(access, generation)
+                }
+                generation to (SecureTokenStore.read(p, "refresh_e", "refresh")
+                    ?: throw ApiException(401, "Not signed in", generation))
+            }
+            token(ctx, "refresh_token", JSONObject().put("refresh_token", refresh), null, generation)
+            AuthStateLock.lock.withLock {
+                if (!isCurrent(generation)) throw ApiException(409, "Authentication changed")
+                val access = SecureTokenStore.read(p, "access_e", "access")
+                    ?: throw ApiException(401, "Token refresh returned no access token", generation)
+                SessionToken(access, generation)
+            }
+        }
+    }
+
+    private suspend fun token(
+        ctx: Context, grant: String, body: JSONObject, email: String?, requestGeneration: Long,
+    ) = withContext(Dispatchers.IO) {
+        if (!isCurrent(requestGeneration)) throw ApiException(409, "Authentication changed")
         val req = Request.Builder()
-            .url("${BuildConfig.AUTH_URL}/token?grant_type=$grant")
+            .url(httpsUrl(BuildConfig.AUTH_URL.trimEnd('/') + "/token?grant_type=$grant"))
             .header("apikey", BuildConfig.AUTH_KEY)
             .post(body.toString().toRequestBody(JSON))
             .build()
         http.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
+            if (!isCurrent(requestGeneration)) throw ApiException(409, "Authentication changed")
             if (!res.isSuccessful) {
-                if (grant == "refresh_token" && (res.code == 400 || res.code == 401 || res.code == 403)) signOut(ctx)
-                val msg = runCatching { JSONObject(text).optString("error_description", JSONObject(text).optString("msg")) }.getOrNull()
-                throw ApiException(res.code, msg?.ifBlank { null } ?: "Sign-in failed (${res.code})")
+                if (grant == "refresh_token" && res.code in listOf(400, 401, 403)) {
+                    throw ApiException(401, "Dashboard session expired", requestGeneration)
+                }
+                throw ApiException(res.code, "Sign-in failed (${res.code})")
             }
             val j = JSONObject(text)
             AuthStateLock.lock.lock()
@@ -184,7 +221,7 @@ object Auth {
                 // same critical section as signOut(), otherwise signOut can race
                 // between this check and editor.apply()/commit().
                 if (authGeneration.get() != requestGeneration) {
-                    throw ApiException(401, "Authentication changed while the request was in flight")
+                    throw ApiException(409, "Authentication changed while the request was in flight")
                 }
                 val editor = prefs(ctx).edit()
                     .putString("access_e", SecureTokenStore.encrypt(j.getString("access_token")))
@@ -195,6 +232,7 @@ object Auth {
                 if (!editor.commit()) {
                     throw ApiException(500, "Failed to persist authentication tokens")
                 }
+                if (email != null) authGeneration.incrementAndGet()
             } finally {
                 AuthStateLock.lock.unlock()
             }
@@ -208,12 +246,14 @@ class Api(private val ctx: Context) {
     suspend fun post(path: String, body: JSONObject): JSONObject = call(path, body)
 
     private suspend fun call(path: String, body: JSONObject?): JSONObject = withContext(Dispatchers.IO) {
-        val token = Auth.accessToken(ctx)
-        val b = Request.Builder().url(BuildConfig.API_BASE + path).header("Authorization", "Bearer $token")
+        val session = Auth.accessToken(ctx)
+        val b = Request.Builder().url(httpsUrl(BuildConfig.API_BASE.trimEnd('/') + path))
+            .header("Authorization", "Bearer ${session.value}")
         if (body != null) b.post(body.toString().toRequestBody(JSON))
         http.newCall(b.build()).execute().use { res ->
             val text = res.body?.string().orEmpty()
-            if (!res.isSuccessful) throw ApiException(res.code, "$path -> ${res.code} $text".take(300))
+            if (!Auth.isCurrent(session.generation)) throw ApiException(409, "Authentication changed")
+            if (!res.isSuccessful) throw ApiException(res.code, "$path returned HTTP ${res.code}", session.generation)
             if (text.isBlank()) JSONObject() else JSONObject(text)
         }
     }

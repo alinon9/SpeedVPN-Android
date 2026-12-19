@@ -85,6 +85,7 @@ class Socks5Server(
     private val protectUdp: (DatagramSocket) -> Boolean,
     private val currentNetwork: () -> Network?,
     private val ipv6Enabled: Boolean,
+    private val dnsIpv4Only: Boolean,
 ) {
     companion object {
         private const val MAX_SESSIONS = 80
@@ -169,23 +170,13 @@ class Socks5Server(
         ThreadPoolExecutor.AbortPolicy(),
     )
 
-    @Volatile private var encryptedDnsNetwork: Network? = null
-    @Volatile private var encryptedDnsResolver: EncryptedDnsResolver? = null
+    private var encryptedDns: Pair<Network, EncryptedDnsResolver>? = null
 
-    private fun encryptedResolver(network: Network): EncryptedDnsResolver {
-        val cached = encryptedDnsResolver
-        if (cached != null && encryptedDnsNetwork == network) return cached
-        return synchronized(this) {
-            val current = encryptedDnsResolver
-            if (current != null && encryptedDnsNetwork == network) {
-                current
-            } else {
-                EncryptedDnsResolver(network, protectTcp, ipv6Enabled).also {
-                    encryptedDnsNetwork = network
-                    encryptedDnsResolver = it
-                }
+    private fun encryptedResolver(network: Network): EncryptedDnsResolver = synchronized(this) {
+        encryptedDns?.takeIf { it.first == network }?.second
+            ?: EncryptedDnsResolver(network, protectTcp, dnsIpv4Only || !ipv6Enabled).also {
+                encryptedDns = network to it
             }
-        }
     }
 
     private val pool: ExecutorService = ThreadPoolExecutor(
@@ -638,7 +629,7 @@ class Socks5Server(
         if (timeoutMs <= 0L) throw SocketTimeoutException("DNS deadline exceeded for $host")
 
         val future = dnsPool.submit<List<InetAddress>> {
-            encryptedResolver(network).resolve(host)
+            encryptedResolver(network).resolve(host, (timeoutMs - 200L).coerceIn(1L, 5_000L))
         }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)

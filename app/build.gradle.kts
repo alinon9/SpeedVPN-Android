@@ -18,6 +18,7 @@ if (configuredSpeedTestBaseUrl.isNotEmpty() &&
 android {
     namespace = "com.speedvpn.app"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
     ndkVersion = "30.0.16248370"
 
     defaultConfig {

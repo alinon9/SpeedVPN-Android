@@ -1,51 +1,145 @@
 package com.speedvpn.app
 
 import android.net.Network
+import android.system.Os
+import android.system.OsConstants
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.net.SocketException
-import javax.net.SocketFactory
-import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
-import org.json.JSONObject
+import javax.net.SocketFactory
 
-class EncryptedDnsResolver(private val network: Network, private val protect: (Socket) -> Boolean, private val ipv6Enabled: Boolean) {
-    companion object { private const val DOH_HOST = "cloudflare-dns.com"; private const val DOH_IP_V4 = "1.1.1.1"; private const val TIMEOUT_MS = 3_000L }
-    private val client = OkHttpClient.Builder().dns(object : Dns { override fun lookup(hostname: String): List<InetAddress> = listOf(InetAddress.getByName(DOH_IP_V4)) }).socketFactory(ProtectedNetworkSocketFactory(network, protect)).connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build()
-    fun resolve(host: String): List<InetAddress> {
-        require(host.isNotBlank()) { "empty host" }
-        if (isNumericAddress(host)) return listOf(InetAddress.getByName(host)).filter { ipv6Enabled || it.address.size == 4 }
-        val base = ("https://" + DOH_HOST).toHttpUrl().newBuilder().addPathSegment("dns-query").addQueryParameter("name", host).addQueryParameter("type", "A").build()
-        val addresses = mutableListOf<InetAddress>(); query(base, addresses, 4)
-        if (ipv6Enabled) query(base.newBuilder().setQueryParameter("type", "AAAA").build(), addresses, 6)
-        if (addresses.isEmpty()) throw IOException("Encrypted DNS returned no usable address for $host")
-        return addresses.distinctBy { it.hostAddress }.sortedBy { if (it.address.size == 4) 0 else 1 }
+class EncryptedDnsResolver(
+    network: Network,
+    protect: (Socket) -> Boolean,
+    private val dnsIpv4Only: Boolean,
+) {
+    companion object {
+        private const val DOH_HOST = "cloudflare-dns.com"
+        private val dohUrl = "https://$DOH_HOST/dns-query".toHttpUrl()
+        private val dohAddress = InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))
     }
-    private fun query(url: okhttp3.HttpUrl, out: MutableList<InetAddress>, family: Int) {
-        val request = Request.Builder().url(url).header("Accept", "application/dns-json").get().build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("DoH HTTP " + response.code)
-            val json = JSONObject(response.body?.string().orEmpty())
-            if (json.optInt("Status", -1) != 0) throw IOException("DoH DNS status " + json.optInt("Status"))
-            val answers = json.optJSONArray("Answer") ?: return
-            for (i in 0 until answers.length()) {
-                val answer = answers.optJSONObject(i) ?: continue; if (answer.optInt("type", -1) != family) continue
-                val value = answer.optString("data", ""); if (value.isBlank()) continue
-                runCatching { InetAddress.getByName(value) }.getOrNull()?.takeIf { ipv6Enabled || it.address.size == 4 }?.let(out::add)
+
+    private val client = OkHttpClient.Builder()
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (hostname != DOH_HOST) throw UnknownHostException(hostname)
+                return listOf(dohAddress)
+            }
+        })
+        .proxy(Proxy.NO_PROXY)
+        .socketFactory(ProtectedNetworkSocketFactory(network, protect))
+        .followRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    fun resolve(host: String, budgetMs: Long): List<InetAddress> {
+        require(host.isNotBlank()) { "empty host" }
+        parseNumericAddress(host)?.let { return listOf(it) }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+        return collectDnsAnswers(!dnsIpv4Only) { type ->
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (remainingMs <= 0) throw IOException("Encrypted DNS deadline exceeded")
+            val perQueryBudget = if (type == 1 && !dnsIpv4Only) (budgetMs / 2).coerceAtLeast(1) else budgetMs
+            query(host, type, minOf(remainingMs, perQueryBudget))
+        }
+    }
+
+    private fun query(host: String, type: Int, timeoutMs: Long): List<InetAddress> {
+        val url = dohUrl.newBuilder()
+            .addQueryParameter("name", host)
+            .addQueryParameter("type", if (type == 1) "A" else "AAAA")
+            .build()
+        val request = Request.Builder().url(url).header("Accept", "application/dns-json").build()
+        val call = client.newCall(request)
+        call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+        return call.execute().use { response ->
+            if (!response.isSuccessful) throw IOException("DoH HTTP ${response.code}")
+            val json = try {
+                JSONObject(response.body?.string().orEmpty())
+            } catch (e: JSONException) {
+                throw IOException("Invalid DoH response", e)
+            }
+            val status = json.optInt("Status", -1)
+            if (status != 0) throw IOException("DoH DNS status $status")
+            val answers = json.optJSONArray("Answer") ?: return@use emptyList()
+            buildList {
+                for (i in 0 until answers.length()) {
+                    val answer = answers.optJSONObject(i) ?: continue
+                    if (answer.optInt("type", -1) != type) continue
+                    val address = parseNumericAddress(answer.optString("data")) ?: continue
+                    if (address.address.size == if (type == 1) 4 else 16) add(address)
+                }
             }
         }
     }
-    private fun isNumericAddress(host: String): Boolean = host.all { it.isDigit() || it == '.' || it == ':' || it in 'a'..'f' || it in 'A'..'F' }
-    private class ProtectedNetworkSocketFactory(private val network: Network, private val protect: (Socket) -> Boolean) : SocketFactory() {
-        override fun createSocket(): Socket { val socket = Socket(); try { network.bindSocket(socket); if (!protect(socket)) throw SocketException("DNS socket protection failed"); return socket } catch (t: Throwable) { runCatching { socket.close() }; throw t } }
-        override fun createSocket(host: String, port: Int): Socket = createSocket().also { it.connect(InetSocketAddress(host, port)) }
-        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = createSocket().also { it.bind(InetSocketAddress(localHost, localPort)); it.connect(InetSocketAddress(host, port)) }
-        override fun createSocket(host: InetAddress, port: Int): Socket = createSocket().also { it.connect(InetSocketAddress(host, port)) }
-        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = createSocket().also { it.bind(InetSocketAddress(localAddress, localPort)); it.connect(InetSocketAddress(address, port)) }
+
+    // inet_pton accepts address literals only; it never falls through to OS DNS.
+    private fun parseNumericAddress(value: String): InetAddress? = when {
+        ':' in value -> Os.inet_pton(OsConstants.AF_INET6, value)
+        '.' in value -> Os.inet_pton(OsConstants.AF_INET, value)
+        else -> null
     }
+
+    private class ProtectedNetworkSocketFactory(
+        private val network: Network,
+        private val protect: (Socket) -> Boolean,
+    ) : SocketFactory() {
+        private inline fun protectedSocket(configure: Socket.() -> Unit = {}): Socket {
+            val socket = Socket()
+            try {
+                network.bindSocket(socket)
+                if (!protect(socket)) throw SocketException("DNS socket protection failed")
+                socket.configure()
+                return socket
+            } catch (failure: Exception) {
+                runCatching { socket.close() }
+                throw failure
+            }
+        }
+
+        override fun createSocket(): Socket = protectedSocket()
+        override fun createSocket(host: String, port: Int): Socket = protectedSocket {
+            connect(InetSocketAddress(host, port))
+        }
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = protectedSocket {
+            bind(InetSocketAddress(localHost, localPort))
+            connect(InetSocketAddress(host, port))
+        }
+        override fun createSocket(host: InetAddress, port: Int): Socket = protectedSocket {
+            connect(InetSocketAddress(host, port))
+        }
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = protectedSocket {
+            bind(InetSocketAddress(localAddress, localPort))
+            connect(InetSocketAddress(address, port))
+        }
+    }
+}
+
+internal fun collectDnsAnswers(includeAaaa: Boolean, query: (Int) -> List<InetAddress>): List<InetAddress> {
+    val results = mutableListOf<InetAddress>()
+    val errors = mutableListOf<IOException>()
+    for (type in if (includeAaaa) listOf(1, 28) else listOf(1)) {
+        try {
+            results.addAll(query(type))
+        } catch (e: IOException) {
+            errors.add(e)
+        }
+    }
+    if (results.isEmpty()) {
+        val error = IOException("Encrypted DNS returned no usable address")
+        errors.forEach(error::addSuppressed)
+        throw error
+    }
+    return results.distinctBy { it.hostAddress }
 }
