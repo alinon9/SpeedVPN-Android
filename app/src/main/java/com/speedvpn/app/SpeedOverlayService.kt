@@ -81,14 +81,21 @@ internal class SpeedOverlayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        targetPackage = intent?.getStringExtra(EXTRA_TARGET_PACKAGE)
-        targetLabel = intent?.getStringExtra(EXTRA_TARGET_LABEL) ?: if (targetPackage == null) "التحكم العام" else targetPackage!!
+        // A restart without the original target must not silently switch an
+        // app-specific overlay to the global speed controls.
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE)
+        targetLabel = intent.getStringExtra(EXTRA_TARGET_LABEL) ?: targetPackage ?: "التحكم العام"
         startForegroundCompat()
         if (root == null) addOverlay()
+        if (root == null) return START_NOT_STICKY
         refresh()
         mainHandler.removeCallbacks(refreshTask)
         mainHandler.post(refreshTask)
-        return START_STICKY
+        return START_REDELIVER_INTENT
     }
 
     private fun startForegroundCompat() {
