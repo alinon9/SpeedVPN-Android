@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.Closeable
 
 private const val DIAG_DB_NAME = "speedvpn_diagnostics.db"
 private const val DIAG_DB_VERSION = 1
@@ -20,7 +21,8 @@ internal data class DiagnosticEvent(
     val networkType: String,
 )
 
-private class DiagnosticsDbHelper(context: Context) : SQLiteOpenHelper(context, DIAG_DB_NAME, null, DIAG_DB_VERSION) {
+// SQLiteOpenHelper only implements AutoCloseable on API 29 and higher.
+private class DiagnosticsDbHelper(context: Context) : SQLiteOpenHelper(context, DIAG_DB_NAME, null, DIAG_DB_VERSION), Closeable {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """

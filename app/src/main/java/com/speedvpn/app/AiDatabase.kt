@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.Closeable
 
 private const val AI_DB_NAME = "speedvpn_ai.db"
 private const val AI_DB_VERSION = 1
@@ -39,7 +40,8 @@ internal data class AiInsight(
     val source: String,
 )
 
-private class AiDbHelper(context: Context) : SQLiteOpenHelper(context, AI_DB_NAME, null, AI_DB_VERSION) {
+// SQLiteOpenHelper only implements AutoCloseable on API 29 and higher.
+private class AiDbHelper(context: Context) : SQLiteOpenHelper(context, AI_DB_NAME, null, AI_DB_VERSION), Closeable {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """

@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [24, 34])
 class SpeedOverlayRestartTest {
     @Before
     fun allowOverlay() = ShadowSettings.setCanDrawOverlays(true)

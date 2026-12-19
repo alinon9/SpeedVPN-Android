@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.Closeable
 import java.util.Calendar
 
 private const val USAGE_DB_NAME = "speedvpn_usage.db"
@@ -32,11 +33,12 @@ internal data class DailyUsageRow(
         if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
 }
 
+// SQLiteOpenHelper only implements AutoCloseable on API 29 and higher.
 internal class UsageDbHelper(
     context: Context,
     dbName: String = USAGE_DB_NAME,
     dbVersion: Int = USAGE_DB_VERSION,
-) : SQLiteOpenHelper(context, dbName, null, dbVersion) {
+) : SQLiteOpenHelper(context, dbName, null, dbVersion), Closeable {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
